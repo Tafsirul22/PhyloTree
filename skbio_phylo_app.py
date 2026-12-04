@@ -1,4 +1,4 @@
-"""Windows Desktop App (Tkinter) for PhyloTree (scikit-bio Accession & Species+Gene Pipeline)."""
+"""Windows Desktop App (Tkinter) for PhyloTree (scikit-bio DNA / mRNA / Protein Pipeline)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from phylo_core import (
     parse_species_lines,
     resolve_species_gene_to_accessions,
     run_accession_pipeline,
+    run_genomic_dna_pipeline,
+    run_species_gene_all_pipeline,
 )
 
 
@@ -44,15 +46,17 @@ Xenopus tropicalis
 class PhyloApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("PhyloTree — scikit-bio Phylogenetic Pipeline (UPGMA / NJ / BME)")
-        self.root.geometry("1280x820")
-        self.root.minsize(1020, 680)
+        self.root.title("PhyloTree — scikit-bio Phylogenetic Pipeline (DNA / mRNA / Protein)")
+        self.root.geometry("1300x840")
+        self.root.minsize(1040, 700)
 
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.result_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self.image_refs: dict[str, ImageTk.PhotoImage] = {}
         self.raw_images: dict[str, Image.Image] = {}
         self.image_labels: dict[str, ttk.Label] = {}
+        self.all_datasets: dict[str, dict] = {}
+        self.active_dataset_var = tk.StringVar(value="")
         self.current_out_dir = Path.home() / "Documents" / "PhyloTree_results"
 
         self._build_ui()
@@ -67,39 +71,13 @@ class PhyloApp:
         main_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         # --- Left Control Panel ---
-        left = ttk.Frame(main_pane, width=380)
+        left = ttk.Frame(main_pane, width=390)
         main_pane.add(left, weight=0)
 
         self.input_notebook = ttk.Notebook(left)
         self.input_notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-        # Tab A: Accession Numbers
-        acc_tab = ttk.Frame(self.input_notebook, padding=6)
-        self.input_notebook.add(acc_tab, text="By Accession")
-
-        ttk.Label(acc_tab, text="NCBI Accession Numbers", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        ttk.Label(
-            acc_tab,
-            text="One per line. Optional label: ACCESSION,Label",
-            foreground="#555555",
-        ).pack(anchor="w", pady=(0, 4))
-
-        acc_frame = ttk.Frame(acc_tab)
-        acc_frame.pack(fill=tk.BOTH, expand=True)
-        self.acc_text = tk.Text(acc_frame, height=12, width=40, font=("Consolas", 10), undo=True)
-        acc_scroll = ttk.Scrollbar(acc_frame, orient=tk.VERTICAL, command=self.acc_text.yview)
-        self.acc_text.configure(yscrollcommand=acc_scroll.set)
-        self.acc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        acc_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.acc_text.insert("1.0", SAMPLE_ACCESSIONS)
-
-        acc_btns = ttk.Frame(acc_tab)
-        acc_btns.pack(fill=tk.X, pady=(6, 0))
-        ttk.Button(acc_btns, text="Load Sample", command=self._load_sample_acc).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(acc_btns, text="Load File...", command=lambda: self._load_file(self.acc_text)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(acc_btns, text="Clear", command=lambda: self.acc_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
-
-        # Tab B: Species + Gene Name
+        # Tab 1 (Default): Species + Gene Name
         sp_tab = ttk.Frame(self.input_notebook, padding=6)
         self.input_notebook.add(sp_tab, text="By Species + Gene")
 
@@ -127,18 +105,44 @@ class PhyloApp:
         ttk.Button(sp_btns, text="Load File...", command=lambda: self._load_file(self.sp_text)).pack(side=tk.LEFT, padx=(0, 4))
         ttk.Button(sp_btns, text="Clear", command=lambda: self.sp_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
 
+        # Tab 2: Accession Numbers
+        acc_tab = ttk.Frame(self.input_notebook, padding=6)
+        self.input_notebook.add(acc_tab, text="By Accession")
+
+        ttk.Label(acc_tab, text="NCBI Accession Numbers", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(
+            acc_tab,
+            text="One per line. Optional label: ACCESSION,Label",
+            foreground="#555555",
+        ).pack(anchor="w", pady=(0, 4))
+
+        acc_frame = ttk.Frame(acc_tab)
+        acc_frame.pack(fill=tk.BOTH, expand=True)
+        self.acc_text = tk.Text(acc_frame, height=11, width=40, font=("Consolas", 10), undo=True)
+        acc_scroll = ttk.Scrollbar(acc_frame, orient=tk.VERTICAL, command=self.acc_text.yview)
+        self.acc_text.configure(yscrollcommand=acc_scroll.set)
+        self.acc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        acc_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.acc_text.insert("1.0", SAMPLE_ACCESSIONS)
+
+        acc_btns = ttk.Frame(acc_tab)
+        acc_btns.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(acc_btns, text="Load Sample", command=self._load_sample_acc).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(acc_btns, text="Load File...", command=lambda: self._load_file(self.acc_text)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(acc_btns, text="Clear", command=lambda: self.acc_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
+
         # Settings
         settings = ttk.LabelFrame(left, text="Pipeline Settings", padding=8)
         settings.pack(fill=tk.X, pady=(0, 8))
 
-        ttk.Label(settings, text="Sequence Type:").grid(row=0, column=0, sticky="w", pady=3)
-        self.seq_type_var = tk.StringVar(value="auto")
+        ttk.Label(settings, text="Fetch & Build:").grid(row=0, column=0, sticky="w", pady=3)
+        self.seq_type_var = tk.StringVar(value="all (DNA + mRNA + Protein)")
         ttk.Combobox(
             settings,
             textvariable=self.seq_type_var,
-            values=["auto", "protein", "dna"],
+            values=["all (DNA + mRNA + Protein)", "protein", "mrna", "dna", "auto"],
             state="readonly",
-            width=18,
+            width=24,
         ).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=3)
 
         ttk.Label(settings, text="Distance Metric:").grid(row=1, column=0, sticky="w", pady=3)
@@ -148,7 +152,7 @@ class PhyloApp:
             textvariable=self.metric_var,
             values=["auto", "pdist", "jc69", "k2p", "f81", "f84", "tn93", "hamming"],
             state="readonly",
-            width=18,
+            width=24,
         ).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=3)
 
         self.auto_cds_var = tk.BooleanVar(value=True)
@@ -170,7 +174,7 @@ class PhyloApp:
         ttk.Button(out_btns, text="Open Folder", command=self._open_out).pack(side=tk.LEFT)
 
         # Run button & progress
-        self.run_btn = ttk.Button(left, text="Run Alignment & Build 3 Trees", command=self._start_pipeline)
+        self.run_btn = ttk.Button(left, text="Fetch, Align & Build All 3 Trees", command=self._start_pipeline)
         self.run_btn.pack(fill=tk.X, ipady=6, pady=(0, 6))
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
@@ -185,9 +189,22 @@ class PhyloApp:
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # --- Right Results Notebook ---
+        # --- Right Results Panel ---
         right = ttk.Frame(main_pane)
         main_pane.add(right, weight=1)
+
+        ds_bar = ttk.Frame(right)
+        ds_bar.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(ds_bar, text="Dataset View:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 8))
+        self.dataset_combo = ttk.Combobox(
+            ds_bar,
+            textvariable=self.active_dataset_var,
+            values=[],
+            state="readonly",
+            width=18,
+        )
+        self.dataset_combo.pack(side=tk.LEFT)
+        self.dataset_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_dataset_selected())
 
         self.notebook = ttk.Notebook(right)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -205,7 +222,6 @@ class PhyloApp:
             lbl.bind("<Configure>", lambda _e, k=tab_key: self._refresh_image(k))
             self.image_labels[tab_key] = lbl
 
-        # Distance Matrix Tab
         dm_frame = ttk.Frame(self.notebook)
         self.notebook.add(dm_frame, text="Distance Matrix")
         self.dm_text = tk.Text(dm_frame, font=("Consolas", 10), wrap=tk.NONE)
@@ -216,7 +232,6 @@ class PhyloApp:
         dm_x.pack(side=tk.BOTTOM, fill=tk.X)
         self.dm_text.pack(fill=tk.BOTH, expand=True)
 
-        # Alignment & Newick Tab
         info_frame = ttk.Frame(self.notebook)
         self.notebook.add(info_frame, text="Alignment & Newick")
         self.info_text = tk.Text(info_frame, font=("Consolas", 10), wrap=tk.WORD)
@@ -263,18 +278,11 @@ class PhyloApp:
     def _start_pipeline(self) -> None:
         mode_idx = self.input_notebook.index(self.input_notebook.select())
         out_dir = Path(self.out_var.get().strip() or str(self.current_out_dir))
-        seq_type = self.seq_type_var.get()
+        seq_choice = self.seq_type_var.get()
         metric = self.metric_var.get()
         auto_cds = self.auto_cds_var.get()
 
         if mode_idx == 0:
-            entries = parse_accession_lines(self.acc_text.get("1.0", tk.END))
-            if len(entries) < 3:
-                messagebox.showwarning("Need More Accessions", "Please enter at least 3 NCBI accession numbers.")
-                return
-            gene_name = ""
-            species_list: list[str] = []
-        else:
             gene_name = self.gene_var.get().strip()
             species_list = parse_species_lines(self.sp_text.get("1.0", tk.END))
             if not gene_name:
@@ -284,6 +292,20 @@ class PhyloApp:
                 messagebox.showwarning("Need More Species", "Please enter at least 3 species names.")
                 return
             entries = []
+        else:
+            entries = parse_accession_lines(self.acc_text.get("1.0", tk.END))
+            if len(entries) < 3:
+                messagebox.showwarning("Need More Accessions", "Please enter at least 3 NCBI accession numbers.")
+                return
+            if seq_choice.startswith("all"):
+                messagebox.showinfo(
+                    "Accession Mode",
+                    "In 'By Accession' mode, 'auto' will be used for your accession list. "
+                    "Use 'By Species + Gene' to fetch DNA + mRNA + Protein together.",
+                )
+                seq_choice = "auto"
+            gene_name = ""
+            species_list = []
 
         self.run_btn.configure(state=tk.DISABLED)
         self.progress.start(12)
@@ -294,28 +316,57 @@ class PhyloApp:
         def worker() -> None:
             try:
                 log_fn = lambda m: self.log_queue.put(m)
-                if mode_idx == 1:
-                    resolved_search_type = "protein" if seq_type == "auto" else seq_type
-                    resolved_entries = resolve_species_gene_to_accessions(
-                        gene_name=gene_name,
-                        species_list=species_list,
-                        seq_type=resolved_search_type,
+                if mode_idx == 0:
+                    if seq_choice.startswith("all"):
+                        res_map = run_species_gene_all_pipeline(
+                            gene_name=gene_name,
+                            species_list=species_list,
+                            out_dir=out_dir,
+                            auto_cds=auto_cds,
+                            log=log_fn,
+                        )
+                    elif seq_choice == "dna":
+                        res_map = {
+                            "DNA": run_genomic_dna_pipeline(
+                                gene_name=gene_name,
+                                species_list=species_list,
+                                out_dir=out_dir / "dna",
+                                metric=metric,
+                                log=log_fn,
+                            )
+                        }
+                    else:
+                        t_key = "dna" if seq_choice == "mrna" else ("protein" if seq_choice == "auto" else seq_choice)
+                        label = "mRNA" if t_key == "dna" else "Protein"
+                        resolved = resolve_species_gene_to_accessions(
+                            gene_name=gene_name,
+                            species_list=species_list,
+                            seq_type=t_key,
+                            log=log_fn,
+                        )
+                        res_map = {
+                            label: run_accession_pipeline(
+                                entries=resolved,
+                                out_dir=out_dir / label.lower(),
+                                seq_type=t_key,
+                                metric=metric,
+                                auto_cds=auto_cds,
+                                log=log_fn,
+                            )
+                        }
+                else:
+                    t_key = "dna" if seq_choice == "mrna" else seq_choice
+                    res = run_accession_pipeline(
+                        entries=entries,
+                        out_dir=out_dir,
+                        seq_type=t_key,
+                        metric=metric,
+                        auto_cds=auto_cds,
                         log=log_fn,
                     )
-                    effective_seq_type = resolved_search_type
-                else:
-                    resolved_entries = entries
-                    effective_seq_type = seq_type
+                    res_map = {str(res["seq_type"]).upper(): res}
 
-                res = run_accession_pipeline(
-                    entries=resolved_entries,
-                    out_dir=out_dir,
-                    seq_type=effective_seq_type,
-                    metric=metric,
-                    auto_cds=auto_cds,
-                    log=log_fn,
-                )
-                self.result_queue.put(("ok", res))
+                self.result_queue.put(("ok", (out_dir, res_map)))
             except Exception as exc:
                 self.result_queue.put(("err", str(exc)))
 
@@ -334,7 +385,12 @@ class PhyloApp:
         self.image_refs[key] = photo
         lbl.configure(image=photo, text="")
 
-    def _display_results(self, res: dict) -> None:
+    def _on_dataset_selected(self) -> None:
+        ds_name = self.active_dataset_var.get()
+        if ds_name in self.all_datasets:
+            self._display_dataset(self.all_datasets[ds_name])
+
+    def _display_dataset(self, res: dict) -> None:
         jpg_paths: dict[str, Path] = res["jpg_paths"]
         for key, path in jpg_paths.items():
             with Image.open(path) as im:
@@ -355,7 +411,7 @@ class PhyloApp:
             f"Distance Metric: {res['metric']}",
             f"Output Folder: {res['out_dir']}",
             "",
-            "=== Multiple Sequence Alignment ===",
+            "=== Alignment / Distance Info ===",
             str(res["msa"]),
             "",
         ]
@@ -364,7 +420,6 @@ class PhyloApp:
             info_lines.append(str(tree).strip())
             info_lines.append("")
         self.info_text.insert("1.0", "\n".join(info_lines))
-        self.notebook.select(0)
 
     def _poll_queues(self) -> None:
         while not self.log_queue.empty():
@@ -375,8 +430,17 @@ class PhyloApp:
             self.progress.stop()
             self.run_btn.configure(state=tk.NORMAL)
             if status == "ok":
-                self._display_results(payload)  # type: ignore[arg-type]
-                messagebox.showinfo("Complete", f"Pipeline finished!\nResults saved to:\n{payload['out_dir']}")
+                out_dir, res_map = payload  # type: ignore[misc]
+                self.all_datasets = res_map
+                names = list(res_map.keys())
+                self.dataset_combo.configure(values=names)
+                self.active_dataset_var.set(names[0])
+                self._display_dataset(res_map[names[0]])
+                self.notebook.select(0)
+                messagebox.showinfo(
+                    "Complete",
+                    f"Pipeline finished for: {', '.join(names)}!\nResults saved to:\n{out_dir}",
+                )
             else:
                 self._append_log(f"ERROR: {payload}")
                 messagebox.showerror("Pipeline Error", str(payload))

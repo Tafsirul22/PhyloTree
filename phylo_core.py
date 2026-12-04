@@ -23,8 +23,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from skbio import DNA, Protein, TabularMSA, TreeNode
+from skbio import DNA, DistanceMatrix, Protein, TabularMSA, TreeNode
 from skbio.alignment import align_dists, multi_align_nucl, multi_align_prot
+from skbio.sequence.distance import kmer_distance
 from skbio.tree import bme, nj, upgma
 
 
@@ -157,6 +158,242 @@ def resolve_species_gene_to_accessions(
     if len(entries) < 3:
         raise ValueError(f"Only {len(entries)} species returned valid sequences; at least 3 are required.")
     return entries
+
+
+def fetch_gene_dna_from_ncbi(
+    gene_name: str,
+    species_list: list[str],
+    log: Callable[[str], None] = print,
+) -> list[tuple[str, str]]:
+    """Fetch genomic DNA locus for a gene across species via NCBI Gene -> Nuccore."""
+    gene = gene_name.strip()
+    log(f"Searching NCBI Gene for genomic DNA of '{gene}' across {len(species_list)} species...")
+    results: list[tuple[str, str]] = []
+
+    for sp in species_list:
+        term = f'{gene}[Gene Name] AND "{sp}"[Organism]'
+        time.sleep(0.35)
+        r = requests.get(
+            NCBI_ESEARCH_URL,
+            params={"db": "gene", "term": term, "retmode": "json", "retmax": 5, "tool": "PhyloTree"},
+            timeout=30,
+        )
+        r.raise_for_status()
+        ids = r.json().get("esearchresult", {}).get("idlist", [])
+        if not ids:
+            log(f"  {sp}: gene record NOT FOUND (skipped)")
+            continue
+
+        time.sleep(0.35)
+        s = requests.get(
+            NCBI_ESUMMARY_URL,
+            params={"db": "gene", "id": ids[0], "retmode": "json", "tool": "PhyloTree"},
+            timeout=30,
+        )
+        s.raise_for_status()
+        doc = s.json().get("result", {}).get(ids[0], {})
+        ginfo_list = doc.get("genomicinfo") or []
+        if not ginfo_list:
+            log(f"  {sp}: no genomic coordinates (skipped)")
+            continue
+
+        ginfo = ginfo_list[0]
+        chracc = ginfo.get("chraccver")
+        cstart = int(ginfo.get("chrstart", 0))
+        cstop = int(ginfo.get("chrstop", 0))
+        if not chracc:
+            continue
+
+        seq_start = min(cstart, cstop) + 1
+        seq_stop = max(cstart, cstop) + 1
+        strand = "1" if cstart <= cstop else "2"
+
+        time.sleep(0.35)
+        ef = requests.get(
+            NCBI_EFETCH_URL,
+            params={
+                "db": "nuccore",
+                "id": chracc,
+                "seq_start": str(seq_start),
+                "seq_stop": str(seq_stop),
+                "strand": strand,
+                "rettype": "fasta",
+                "retmode": "text",
+                "tool": "PhyloTree",
+            },
+            timeout=60,
+        )
+        ef.raise_for_status()
+        blocks = _parse_fasta_blocks(ef.text)
+        if not blocks:
+            log(f"  {sp}: empty genomic FASTA (skipped)")
+            continue
+        _, seq = blocks[0]
+        seq = seq.upper().replace("U", "T")
+        sp_label = re.sub(r"\s+", "_", sp)
+        log(f"  {sp} -> {chracc}:{seq_start}-{seq_stop} ({len(seq)} bp)")
+        results.append((sp_label, seq))
+
+    if len(results) < 3:
+        raise ValueError(f"Only {len(results)} species returned genomic DNA; at least 3 are required.")
+    return results
+
+
+def _build_and_save_trees(
+    dm: DistanceMatrix,
+    out_dir: Path,
+    seq_type_label: str,
+    metric_label: str,
+    n_seqs: int,
+    log: Callable[[str], None] = print,
+) -> tuple[dict[str, TreeNode], dict[str, Path], dict[str, Path], Path]:
+    """Save distance CSV, UPGMA/NJ/BME Newick files, and 300 DPI JPGs."""
+    dm_csv = out_dir / "distance_matrix.csv"
+    with dm_csv.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow([""] + list(dm.ids))
+        for row_id, row_vals in zip(dm.ids, dm.data):
+            writer.writerow([row_id] + [f"{v:.6f}" for v in row_vals])
+
+    log("Building UPGMA, Neighbor Joining (NJ), and BME trees...")
+    trees: dict[str, TreeNode] = {
+        "UPGMA": upgma(dm),
+        "NJ": nj(dm),
+        "BME": bme(dm),
+    }
+
+    xlabel = f"Distance ({metric_label})"
+    jpg_paths: dict[str, Path] = {}
+    nwk_paths: dict[str, Path] = {}
+
+    for name, tree in trees.items():
+        key = name.lower()
+        nwk_path = out_dir / f"tree_{key}.nwk"
+        tree.write(str(nwk_path), format="newick")
+        nwk_paths[name] = nwk_path
+
+        fig, ax = plt.subplots(figsize=(8.5, max(5.0, n_seqs * 0.45)), dpi=300)
+        draw_tree_on_ax(ax, tree, f"{seq_type_label} — {name}", xlabel=xlabel)
+        jpg_path = out_dir / f"tree_{key}.jpg"
+        fig.savefig(jpg_path, format="jpeg", dpi=300, bbox_inches="tight", facecolor="white")
+        plt.close(fig)
+        jpg_paths[name] = jpg_path
+
+    fig, axes = plt.subplots(1, 3, figsize=(22.5, max(5.5, n_seqs * 0.48)), dpi=300)
+    for ax, (name, tree) in zip(axes, trees.items()):
+        draw_tree_on_ax(ax, tree, name, xlabel=xlabel)
+    fig.suptitle(f"{seq_type_label} Phylogenetic Trees ({metric_label})", fontsize=14, fontweight="bold", y=1.02)
+    combined_jpg = out_dir / "trees_combined.jpg"
+    fig.savefig(combined_jpg, format="jpeg", dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    jpg_paths["Combined"] = combined_jpg
+
+    return trees, jpg_paths, nwk_paths, dm_csv
+
+
+def run_genomic_dna_pipeline(
+    gene_name: str,
+    species_list: list[str],
+    out_dir: Path,
+    metric: str = "auto",
+    log: Callable[[str], None] = print,
+) -> dict[str, object]:
+    """Fetch genomic DNA loci for a gene across species and build UPGMA, NJ, BME trees."""
+    fetched = fetch_gene_dna_from_ncbi(gene_name, species_list, log=log)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fetched_fasta = out_dir / "fetched_sequences.fasta"
+    fetched_fasta.write_text("".join(f">{lbl}\n{seq}\n" for lbl, seq in fetched), encoding="utf-8")
+
+    skbio_seqs = [DNA(seq, metadata={"id": lbl}) for lbl, seq in fetched]
+    max_len = max(len(s) for s in skbio_seqs)
+
+    if max_len <= 6000:
+        log(f"Running multiple sequence alignment (DNA, {len(skbio_seqs)} sequences)...")
+        align_res = multi_align_nucl(skbio_seqs)
+        msa = TabularMSA.from_path_seqs(align_res.path, skbio_seqs)
+        msa.index = [s.metadata["id"] for s in skbio_seqs]
+        aligned_fasta = out_dir / "aligned_sequences.fasta"
+        msa.write(str(aligned_fasta), format="fasta")
+        resolved_metric = "jc69" if metric == "auto" else metric
+        dm = align_dists(msa, metric=resolved_metric, shared_by_all=False)
+        msa_text = str(msa)
+    else:
+        log(f"Genomic DNA up to {max_len:,} bp; computing alignment-free k-mer distances (k=7)...")
+        resolved_metric = "kmer (k=7)"
+        dm = DistanceMatrix.from_iterable(
+            skbio_seqs,
+            metric=lambda a, b: kmer_distance(a, b, k=7),
+            keys=[s.metadata["id"] for s in skbio_seqs],
+        )
+        aligned_fasta = fetched_fasta
+        msa_text = f"Alignment-free k-mer distance (k=7) used for long genomic DNA (max length: {max_len:,} bp)."
+
+    trees, jpg_paths, nwk_paths, dm_csv = _build_and_save_trees(
+        dm=dm,
+        out_dir=out_dir,
+        seq_type_label=f"{gene_name} DNA",
+        metric_label=resolved_metric,
+        n_seqs=len(skbio_seqs),
+        log=log,
+    )
+    log(f"DNA results saved to: {out_dir}")
+    return {
+        "seq_type": "dna",
+        "metric": resolved_metric,
+        "msa": msa_text,
+        "distance_matrix": dm,
+        "trees": trees,
+        "jpg_paths": jpg_paths,
+        "nwk_paths": nwk_paths,
+        "aligned_fasta": aligned_fasta,
+        "distance_csv": dm_csv,
+        "out_dir": out_dir,
+    }
+
+
+def run_species_gene_all_pipeline(
+    gene_name: str,
+    species_list: list[str],
+    out_dir: Path,
+    auto_cds: bool = True,
+    log: Callable[[str], None] = print,
+) -> dict[str, dict[str, object]]:
+    """Run Protein, mRNA, and DNA pipelines for a Gene + Species list."""
+    all_results: dict[str, dict[str, object]] = {}
+
+    log("=== [1/3] PROTEIN PIPELINE ===")
+    prot_entries = resolve_species_gene_to_accessions(gene_name, species_list, seq_type="protein", log=log)
+    all_results["Protein"] = run_accession_pipeline(
+        entries=prot_entries,
+        out_dir=out_dir / "protein",
+        seq_type="protein",
+        metric="pdist",
+        auto_cds=auto_cds,
+        log=log,
+    )
+
+    log("\n=== [2/3] mRNA PIPELINE ===")
+    mrna_entries = resolve_species_gene_to_accessions(gene_name, species_list, seq_type="dna", log=log)
+    all_results["mRNA"] = run_accession_pipeline(
+        entries=mrna_entries,
+        out_dir=out_dir / "mrna",
+        seq_type="dna",
+        metric="jc69",
+        auto_cds=auto_cds,
+        log=log,
+    )
+
+    log("\n=== [3/3] GENOMIC DNA PIPELINE ===")
+    all_results["DNA"] = run_genomic_dna_pipeline(
+        gene_name=gene_name,
+        species_list=species_list,
+        out_dir=out_dir / "dna",
+        metric="auto",
+        log=log,
+    )
+
+    log(f"\nAll 3 datasets (Protein, mRNA, DNA) completed! Saved under: {out_dir}")
+    return all_results
 
 
 def infer_seq_type(entries: list[AccessionEntry]) -> str:
