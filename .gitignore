@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 build/
 dist/
+installer_out/
 *.spec
 *.egg-info/
 .pytest_cache/

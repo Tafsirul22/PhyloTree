@@ -21,16 +21,22 @@ A Windows desktop application and CLI pipeline built on [**scikit-bio**](https:/
 
 ![NRIP1 Protein Phylogenetic Trees](examples/protein/trees_combined.jpg)
 
-## Quick Start
+## Windows Installer (`PhyloTree-Setup.exe`)
+Download **`PhyloTree-Setup.exe`** from the [**Releases**](https://github.com/Tafsirul22/PhyloTree/releases) page.
+- Bundles Python and all required libraries (`scikit-bio`, `numpy`, `scipy`, `pandas`, `matplotlib`, `pillow`, `requests`, `biom-format`) — **no Python or `pip install` required**.
+- Installs `PhyloTree.exe`, example accession lists & tree images, Start Menu shortcuts, and an uninstaller.
+
+## Quick Start (From Source)
 
 ```powershell
 pip install -r requirements.txt
 python skbio_phylo_app.py
 ```
 
-To build the standalone Windows `.exe`:
+To build `PhyloTree-Setup.exe` locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 ```powershell
-pyinstaller --noconfirm --windowed --onedir --name "ScikitBioPhyloApp" --collect-all skbio --collect-all biom skbio_phylo_app.py
+pyinstaller --noconfirm --windowed --onedir --name "PhyloTree" --collect-all skbio --collect-all biom skbio_phylo_app.py
+iscc installer.iss
 ```
 
 ## Credits & Acknowledgments
