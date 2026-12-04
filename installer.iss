@@ -13,6 +13,8 @@ DefaultGroupName=PhyloTree
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 LicenseFile=LICENSE
+SetupIconFile=assets\phylotree.ico
+UninstallDisplayIcon={app}\PhyloTree.exe
 OutputDir=installer_out
 OutputBaseFilename=PhyloTree-Setup
 Compression=lzma2/max
@@ -27,15 +29,16 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\PhyloTree"; Filename: "{app}\PhyloTree.exe"
+Name: "{group}\PhyloTree"; Filename: "{app}\PhyloTree.exe"; IconFilename: "{app}\PhyloTree.exe"
 Name: "{group}\Examples Folder"; Filename: "{app}\examples"
 Name: "{group}\{cm:UninstallProgram,PhyloTree}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\PhyloTree"; Filename: "{app}\PhyloTree.exe"; Tasks: desktopicon
+Name: "{autodesktop}\PhyloTree"; Filename: "{app}\PhyloTree.exe"; IconFilename: "{app}\PhyloTree.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\PhyloTree.exe"; Description: "{cm:LaunchProgram,PhyloTree}"; Flags: nowait postinstall skipifsilent

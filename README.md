@@ -1,3 +1,5 @@
+![PhyloTree](assets/phylotree_banner.png)
+
 # PhyloTree
 
 A Windows desktop application and CLI pipeline built on [**scikit-bio**](https://github.com/scikit-bio/scikit-bio) for fetching sequences by NCBI accession number, running multiple sequence alignment, computing pairwise evolutionary distances, and reconstructing **UPGMA**, **Neighbor Joining (NJ)**, and **Balanced Minimum Evolution (BME)** phylogenetic trees with 300 DPI `.jpg` exports.
@@ -35,7 +37,7 @@ python skbio_phylo_app.py
 
 To build `PhyloTree-Setup.exe` locally (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)):
 ```powershell
-pyinstaller --noconfirm --windowed --onedir --name "PhyloTree" --collect-all skbio --collect-all biom --collect-all array_api_compat skbio_phylo_app.py
+pyinstaller --noconfirm --windowed --onedir --name "PhyloTree" --icon assets/phylotree.ico --add-data "assets;assets" --collect-all skbio --collect-all biom --collect-all array_api_compat skbio_phylo_app.py
 iscc installer.iss
 ```
 

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -22,6 +23,11 @@ from phylo_core import (
     run_species_gene_all_pipeline,
 )
 
+NAVY = "#0f2439"
+TEAL = "#129b8a"
+TEAL_HOVER = "#0e8072"
+BG_LIGHT = "#f4f7f9"
+TEXT_MUTED = "#5a6b7c"
 
 SAMPLE_ACCESSIONS = """# Enter one NCBI accession per line (optional custom label after comma or space)
 XP_054180843.1,Homo_sapiens
@@ -43,12 +49,26 @@ Xenopus tropicalis
 """
 
 
+def _asset_path(filename: str) -> Path:
+    """Resolve asset path in both development and PyInstaller frozen builds."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / "assets" / filename
+
+
 class PhyloApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("PhyloTree — scikit-bio Phylogenetic Pipeline (DNA / mRNA / Protein)")
-        self.root.geometry("1300x840")
-        self.root.minsize(1040, 700)
+        self.root.title("PhyloTree — Phylogenetic Analysis")
+        self.root.geometry("1340x880")
+        self.root.minsize(1060, 720)
+        self.root.configure(bg=BG_LIGHT)
+
+        ico_path = _asset_path("phylotree.ico")
+        if ico_path.exists():
+            try:
+                self.root.iconbitmap(str(ico_path))
+            except Exception:
+                pass
 
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.result_queue: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -57,7 +77,10 @@ class PhyloApp:
         self.image_labels: dict[str, ttk.Label] = {}
         self.all_datasets: dict[str, dict] = {}
         self.active_dataset_var = tk.StringVar(value="")
+        self.status_var = tk.StringVar(value="Ready")
         self.current_out_dir = Path.home() / "Documents" / "PhyloTree_results"
+        self.header_icon_ref: ImageTk.PhotoImage | None = None
+        self.about_banner_ref: ImageTk.PhotoImage | None = None
 
         self._build_ui()
         self._poll_queues()
@@ -66,19 +89,80 @@ class PhyloApp:
         style = ttk.Style()
         if "vista" in style.theme_names():
             style.theme_use("vista")
+        style.configure("TFrame", background=BG_LIGHT)
+        style.configure("TLabel", background=BG_LIGHT)
+        style.configure("TLabelframe", background=BG_LIGHT)
+        style.configure("TLabelframe.Label", background=BG_LIGHT, font=("Segoe UI", 9, "bold"), foreground=NAVY)
 
+        # --- Top Branded Header ---
+        header = tk.Frame(self.root, bg=NAVY, height=68)
+        header.pack(fill=tk.X, side=tk.TOP)
+        header.pack_propagate(False)
+
+        icon_png = _asset_path("phylotree_icon.png")
+        if icon_png.exists():
+            with Image.open(icon_png) as im:
+                im_resized = im.resize((46, 46), Image.Resampling.LANCZOS)
+                self.header_icon_ref = ImageTk.PhotoImage(im_resized)
+            tk.Label(header, image=self.header_icon_ref, bg=NAVY).pack(side=tk.LEFT, padx=(16, 10), pady=10)
+
+        title_box = tk.Frame(header, bg=NAVY)
+        title_box.pack(side=tk.LEFT, pady=10)
+        name_row = tk.Frame(title_box, bg=NAVY)
+        name_row.pack(anchor="w")
+        tk.Label(name_row, text="Phylo", font=("Segoe UI", 17, "bold"), fg="#ffffff", bg=NAVY).pack(side=tk.LEFT)
+        tk.Label(name_row, text="Tree", font=("Segoe UI", 17, "bold"), fg=TEAL, bg=NAVY).pack(side=tk.LEFT)
+        tk.Label(
+            title_box,
+            text="PHYLOGENETIC ANALYSIS  •  Explore evolutionary relationships",
+            font=("Segoe UI", 9),
+            fg="#b7c6d4",
+            bg=NAVY,
+        ).pack(anchor="w")
+
+        right_hdr = tk.Frame(header, bg=NAVY)
+        right_hdr.pack(side=tk.RIGHT, padx=16)
+
+        self.status_badge = tk.Label(
+            right_hdr,
+            textvariable=self.status_var,
+            font=("Segoe UI", 9, "bold"),
+            fg="#ffffff",
+            bg="#1e3a57",
+            padx=12,
+            pady=4,
+        )
+        self.status_badge.pack(side=tk.LEFT, padx=(0, 10))
+
+        about_btn = tk.Button(
+            right_hdr,
+            text="About & Credits",
+            font=("Segoe UI", 9, "bold"),
+            fg="#ffffff",
+            bg=TEAL,
+            activebackground=TEAL_HOVER,
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            padx=12,
+            pady=4,
+            cursor="hand2",
+            command=self._show_about,
+        )
+        about_btn.pack(side=tk.LEFT)
+
+        # --- Main Content PanedWindow ---
         main_pane = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
-        main_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+        main_pane.pack(fill=tk.BOTH, expand=True, padx=12, pady=(10, 6))
 
         # --- Left Control Panel ---
-        left = ttk.Frame(main_pane, width=390)
+        left = ttk.Frame(main_pane, width=400)
         main_pane.add(left, weight=0)
 
         self.input_notebook = ttk.Notebook(left)
         self.input_notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
         # Tab 1 (Default): Species + Gene Name
-        sp_tab = ttk.Frame(self.input_notebook, padding=6)
+        sp_tab = ttk.Frame(self.input_notebook, padding=8)
         self.input_notebook.add(sp_tab, text="By Species + Gene")
 
         gene_row = ttk.Frame(sp_tab)
@@ -92,7 +176,7 @@ class PhyloApp:
         ttk.Label(sp_tab, text="Species List (one per line):", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         sp_frame = ttk.Frame(sp_tab)
         sp_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
-        self.sp_text = tk.Text(sp_frame, height=10, width=40, font=("Consolas", 10), undo=True)
+        self.sp_text = tk.Text(sp_frame, height=10, width=40, font=("Consolas", 10), undo=True, relief=tk.SOLID, bd=1)
         sp_scroll = ttk.Scrollbar(sp_frame, orient=tk.VERTICAL, command=self.sp_text.yview)
         self.sp_text.configure(yscrollcommand=sp_scroll.set)
         self.sp_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -106,19 +190,19 @@ class PhyloApp:
         ttk.Button(sp_btns, text="Clear", command=lambda: self.sp_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
 
         # Tab 2: Accession Numbers
-        acc_tab = ttk.Frame(self.input_notebook, padding=6)
+        acc_tab = ttk.Frame(self.input_notebook, padding=8)
         self.input_notebook.add(acc_tab, text="By Accession")
 
         ttk.Label(acc_tab, text="NCBI Accession Numbers", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         ttk.Label(
             acc_tab,
             text="One per line. Optional label: ACCESSION,Label",
-            foreground="#555555",
+            foreground=TEXT_MUTED,
         ).pack(anchor="w", pady=(0, 4))
 
         acc_frame = ttk.Frame(acc_tab)
         acc_frame.pack(fill=tk.BOTH, expand=True)
-        self.acc_text = tk.Text(acc_frame, height=11, width=40, font=("Consolas", 10), undo=True)
+        self.acc_text = tk.Text(acc_frame, height=10, width=40, font=("Consolas", 10), undo=True, relief=tk.SOLID, bd=1)
         acc_scroll = ttk.Scrollbar(acc_frame, orient=tk.VERTICAL, command=self.acc_text.yview)
         self.acc_text.configure(yscrollcommand=acc_scroll.set)
         self.acc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -142,7 +226,7 @@ class PhyloApp:
             textvariable=self.seq_type_var,
             values=["all (DNA + mRNA + Protein)", "protein", "mrna", "dna", "auto"],
             state="readonly",
-            width=24,
+            width=25,
         ).grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=3)
 
         ttk.Label(settings, text="Distance Metric:").grid(row=1, column=0, sticky="w", pady=3)
@@ -152,7 +236,7 @@ class PhyloApp:
             textvariable=self.metric_var,
             values=["auto", "pdist", "jc69", "k2p", "f81", "f84", "tn93", "hamming"],
             state="readonly",
-            width=24,
+            width=25,
         ).grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=3)
 
         self.auto_cds_var = tk.BooleanVar(value=True)
@@ -173,17 +257,31 @@ class PhyloApp:
         ttk.Button(out_btns, text="Browse...", command=self._browse_out).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(out_btns, text="Open Folder", command=self._open_out).pack(side=tk.LEFT)
 
-        # Run button & progress
-        self.run_btn = ttk.Button(left, text="Fetch, Align & Build All 3 Trees", command=self._start_pipeline)
-        self.run_btn.pack(fill=tk.X, ipady=6, pady=(0, 6))
+        # Primary Run Button
+        self.run_btn = tk.Button(
+            left,
+            text="Fetch, Align & Build All 3 Trees",
+            font=("Segoe UI", 10, "bold"),
+            fg="#ffffff",
+            bg=TEAL,
+            activebackground=TEAL_HOVER,
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            pady=9,
+            cursor="hand2",
+            command=self._start_pipeline,
+        )
+        self.run_btn.pack(fill=tk.X, pady=(0, 6))
 
         self.progress = ttk.Progressbar(left, mode="indeterminate")
         self.progress.pack(fill=tk.X, pady=(0, 6))
 
-        ttk.Label(left, text="Run Log:", font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        ttk.Label(left, text="Execution Log:", font=("Segoe UI", 9, "bold"), foreground=NAVY).pack(anchor="w")
         log_frame = ttk.Frame(left)
         log_frame.pack(fill=tk.BOTH, expand=True)
-        self.log_text = tk.Text(log_frame, height=7, width=40, font=("Consolas", 9), state=tk.DISABLED)
+        self.log_text = tk.Text(
+            log_frame, height=6, width=40, font=("Consolas", 9), state=tk.DISABLED, relief=tk.SOLID, bd=1
+        )
         log_scroll = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -195,7 +293,9 @@ class PhyloApp:
 
         ds_bar = ttk.Frame(right)
         ds_bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(ds_bar, text="Dataset View:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Label(ds_bar, text="Dataset View:", font=("Segoe UI", 10, "bold"), foreground=NAVY).pack(
+            side=tk.LEFT, padx=(0, 8)
+        )
         self.dataset_combo = ttk.Combobox(
             ds_bar,
             textvariable=self.active_dataset_var,
@@ -217,7 +317,7 @@ class PhyloApp:
         ]:
             frame = ttk.Frame(self.notebook)
             self.notebook.add(frame, text=tab_title)
-            lbl = ttk.Label(frame, text="Run the pipeline to preview the tree JPG.", anchor="center")
+            lbl = ttk.Label(frame, text="Run the pipeline to preview the 300 DPI tree JPG.", anchor="center")
             lbl.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
             lbl.bind("<Configure>", lambda _e, k=tab_key: self._refresh_image(k))
             self.image_labels[tab_key] = lbl
@@ -239,6 +339,124 @@ class PhyloApp:
         self.info_text.configure(yscrollcommand=info_y.set)
         info_y.pack(side=tk.RIGHT, fill=tk.Y)
         self.info_text.pack(fill=tk.BOTH, expand=True)
+
+        # --- Footer Credits Bar ---
+        footer = tk.Frame(self.root, bg="#e6ecf2", height=28)
+        footer.pack(fill=tk.X, side=tk.BOTTOM)
+        footer.pack_propagate(False)
+
+        tk.Label(
+            footer,
+            text="Powered by ",
+            font=("Segoe UI", 8),
+            fg=TEXT_MUTED,
+            bg="#e6ecf2",
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
+        skbio_link = tk.Label(
+            footer,
+            text="scikit-bio (BSD-3-Clause)",
+            font=("Segoe UI", 8, "underline"),
+            fg=NAVY,
+            bg="#e6ecf2",
+            cursor="hand2",
+        )
+        skbio_link.pack(side=tk.LEFT)
+        skbio_link.bind("<Button-1>", lambda _e: webbrowser.open("https://github.com/scikit-bio/scikit-bio"))
+
+        tk.Label(
+            footer,
+            text="  |  Created by Tafsirul22 & Antigravity  |  Data: NCBI Entrez",
+            font=("Segoe UI", 8),
+            fg=TEXT_MUTED,
+            bg="#e6ecf2",
+        ).pack(side=tk.LEFT)
+
+    def _show_about(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("About & Credits — PhyloTree")
+        win.geometry("560x460")
+        win.resizable(False, False)
+        win.configure(bg="#ffffff")
+        win.transient(self.root)
+        win.grab_set()
+
+        ico_path = _asset_path("phylotree.ico")
+        if ico_path.exists():
+            try:
+                win.iconbitmap(str(ico_path))
+            except Exception:
+                pass
+
+        banner_path = _asset_path("phylotree_banner.png")
+        if banner_path.exists():
+            with Image.open(banner_path) as im:
+                im_copy = im.copy()
+                im_copy.thumbnail((500, 160), Image.Resampling.LANCZOS)
+                self.about_banner_ref = ImageTk.PhotoImage(im_copy)
+            tk.Label(win, image=self.about_banner_ref, bg="#ffffff").pack(pady=(14, 6))
+
+        body = tk.Frame(win, bg="#ffffff", padx=24)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            body,
+            text="Version 1.0.0  •  Open Source (BSD-3-Clause License)",
+            font=("Segoe UI", 9, "bold"),
+            fg=TEAL,
+            bg="#ffffff",
+        ).pack(anchor="w", pady=(0, 8))
+
+        tk.Label(
+            body,
+            text="Upstream Library Credit:",
+            font=("Segoe UI", 9, "bold"),
+            fg=NAVY,
+            bg="#ffffff",
+        ).pack(anchor="w")
+
+        link = tk.Label(
+            body,
+            text="https://github.com/scikit-bio/scikit-bio  (BSD-3-Clause)",
+            font=("Segoe UI", 9, "underline"),
+            fg="#0b66c3",
+            bg="#ffffff",
+            cursor="hand2",
+        )
+        link.pack(anchor="w", pady=(0, 8))
+        link.bind("<Button-1>", lambda _e: webbrowser.open("https://github.com/scikit-bio/scikit-bio"))
+
+        credits_text = (
+            "scikit-bio provides the core bioinformatics structures, progressive multiple "
+            "sequence alignment, pairwise distance matrices, and UPGMA / NJ / BME tree algorithms.\n\n"
+            "Contributors & Acknowledgments:\n"
+            "• Tafsirul22 (Project Lead & Domain Direction): Defined the pipeline architecture, "
+            "NRIP1 multi-species benchmark queries, DNA/mRNA/Protein workflow, and Windows app design.\n"
+            "• Antigravity (AI Engineering Assistant): Implemented the scikit-bio pipeline, "
+            "300 DPI tree renderer, Tkinter desktop UI, and PyInstaller / Inno Setup packaging."
+        )
+        tk.Label(
+            body,
+            text=credits_text,
+            font=("Segoe UI", 9),
+            fg="#2c3e50",
+            bg="#ffffff",
+            justify=tk.LEFT,
+            wraplength=510,
+        ).pack(anchor="w", pady=(0, 12))
+
+        tk.Button(
+            win,
+            text="Close",
+            font=("Segoe UI", 9, "bold"),
+            fg="#ffffff",
+            bg=NAVY,
+            relief=tk.FLAT,
+            padx=20,
+            pady=5,
+            cursor="hand2",
+            command=win.destroy,
+        ).pack(pady=(0, 14))
 
     def _load_sample_acc(self) -> None:
         self.acc_text.delete("1.0", tk.END)
@@ -307,7 +525,9 @@ class PhyloApp:
             gene_name = ""
             species_list = []
 
-        self.run_btn.configure(state=tk.DISABLED)
+        self.run_btn.configure(state=tk.DISABLED, bg="#7aa6a1")
+        self.status_var.set("Running...")
+        self.status_badge.configure(bg=TEAL)
         self.progress.start(12)
         self.log_text.configure(state=tk.NORMAL)
         self.log_text.delete("1.0", tk.END)
@@ -428,7 +648,7 @@ class PhyloApp:
         while not self.result_queue.empty():
             status, payload = self.result_queue.get_nowait()
             self.progress.stop()
-            self.run_btn.configure(state=tk.NORMAL)
+            self.run_btn.configure(state=tk.NORMAL, bg=TEAL)
             if status == "ok":
                 out_dir, res_map = payload  # type: ignore[misc]
                 self.all_datasets = res_map
@@ -437,11 +657,15 @@ class PhyloApp:
                 self.active_dataset_var.set(names[0])
                 self._display_dataset(res_map[names[0]])
                 self.notebook.select(0)
+                self.status_var.set("Complete")
+                self.status_badge.configure(bg="#1b7a43")
                 messagebox.showinfo(
                     "Complete",
                     f"Pipeline finished for: {', '.join(names)}!\nResults saved to:\n{out_dir}",
                 )
             else:
+                self.status_var.set("Error")
+                self.status_badge.configure(bg="#b02a37")
                 self._append_log(f"ERROR: {payload}")
                 messagebox.showerror("Pipeline Error", str(payload))
 
