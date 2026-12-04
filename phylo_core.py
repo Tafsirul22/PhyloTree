@@ -28,6 +28,8 @@ from skbio.alignment import align_dists, multi_align_nucl, multi_align_prot
 from skbio.tree import bme, nj, upgma
 
 
+NCBI_ESEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+NCBI_ESUMMARY_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
 NCBI_EFETCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 PROTEIN_PREFIXES = ("NP_", "XP_", "WP_", "AP_", "YP_", "ZP_")
 NUCCORE_PREFIXES = ("NM_", "XM_", "NR_", "XR_", "NC_", "NG_", "NT_", "NW_", "NZ_")
@@ -56,6 +58,104 @@ def parse_accession_lines(text: str) -> list[AccessionEntry]:
         if acc not in seen:
             seen.add(acc)
             entries.append(AccessionEntry(accession=acc, label=label))
+    return entries
+
+
+def parse_species_lines(text: str) -> list[str]:
+    """Parse one species name per line."""
+    species: list[str] = []
+    seen: set[str] = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.lower() not in seen:
+            seen.add(line.lower())
+            species.append(line)
+    return species
+
+
+def resolve_species_gene_to_accessions(
+    gene_name: str,
+    species_list: list[str],
+    seq_type: str = "protein",
+    log: Callable[[str], None] = print,
+) -> list[AccessionEntry]:
+    """Search NCBI Protein or Nucleotide for each species + gene and return best accessions."""
+    gene = gene_name.strip()
+    if not gene:
+        raise ValueError("Please enter a gene name (e.g. NRIP1).")
+    if len(species_list) < 3:
+        raise ValueError("Please enter at least 3 species names.")
+
+    db = "protein" if seq_type == "protein" else "nuccore"
+    preferred_prefixes = ("NP_", "XP_") if db == "protein" else ("NM_", "XM_")
+    entries: list[AccessionEntry] = []
+
+    log(f"Searching NCBI {db} for gene '{gene}' across {len(species_list)} species...")
+    for sp in species_list:
+        base_term = f'{gene}[Gene] AND "{sp}"[Organism]'
+        if db == "nuccore":
+            base_term += " AND biomol_mrna[PROP]"
+
+        # Try RefSeq first, then fall back to unfiltered
+        ids: list[str] = []
+        for term in (f"{base_term} AND refseq[filter]", base_term):
+            time.sleep(0.35)
+            r = requests.get(
+                NCBI_ESEARCH_URL,
+                params={"db": db, "term": term, "retmode": "json", "retmax": 10, "tool": "PhyloTree"},
+                timeout=30,
+            )
+            r.raise_for_status()
+            ids = r.json().get("esearchresult", {}).get("idlist", [])
+            if ids:
+                break
+
+        if not ids:
+            log(f"  {sp}: NOT FOUND (skipped)")
+            continue
+
+        time.sleep(0.35)
+        s = requests.get(
+            NCBI_ESUMMARY_URL,
+            params={"db": db, "id": ",".join(ids), "retmode": "json", "tool": "PhyloTree"},
+            timeout=30,
+        )
+        s.raise_for_status()
+        summary_res = s.json().get("result", {})
+
+        candidates: list[tuple[int, int, str]] = []
+        for uid in ids:
+            doc = summary_res.get(uid)
+            if not isinstance(doc, dict):
+                continue
+            acc = doc.get("accessionversion") or doc.get("caption") or ""
+            slen = int(doc.get("slen") or 0)
+            if not acc:
+                continue
+            # Rank: primary RefSeq (NP_/NM_) = 2, predicted RefSeq (XP_/XM_) = 1, other = 0
+            if acc.startswith(preferred_prefixes[0]):
+                tier = 2
+            elif acc.startswith(preferred_prefixes[1]):
+                tier = 1
+            else:
+                tier = 0
+            candidates.append((tier, slen, acc))
+
+        if not candidates:
+            log(f"  {sp}: no valid accession summary (skipped)")
+            continue
+
+        candidates.sort(reverse=True)
+        _, best_len, best_acc = candidates[0]
+        sp_label = re.sub(r"\s+", "_", sp)
+        unit = "aa" if db == "protein" else "nt"
+        log(f"  {sp} -> {best_acc} ({best_len} {unit})")
+        entries.append(AccessionEntry(accession=best_acc, label=sp_label))
+
+    if len(entries) < 3:
+        raise ValueError(f"Only {len(entries)} species returned valid sequences; at least 3 are required.")
     return entries
 
 

@@ -1,10 +1,11 @@
-"""Windows Desktop App (Tkinter) for scikit-bio Accession-to-Trees Pipeline."""
+"""Windows Desktop App (Tkinter) for PhyloTree (scikit-bio Accession & Species+Gene Pipeline)."""
 
 from __future__ import annotations
 
 import os
 import queue
 import sys
+import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -12,7 +13,12 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
-from phylo_core import parse_accession_lines, run_accession_pipeline
+from phylo_core import (
+    parse_accession_lines,
+    parse_species_lines,
+    resolve_species_gene_to_accessions,
+    run_accession_pipeline,
+)
 
 
 SAMPLE_ACCESSIONS = """# Enter one NCBI accession per line (optional custom label after comma or space)
@@ -23,20 +29,31 @@ NP_001094030.1,Rattus_norvegicus
 XP_046765224.1,Gallus_gallus
 """
 
+SAMPLE_SPECIES = """# Enter one species name per line
+Homo sapiens
+Pan troglodytes
+Macaca mulatta
+Mus musculus
+Rattus norvegicus
+Gallus gallus
+Cygnus olor
+Xenopus tropicalis
+"""
+
 
 class PhyloApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("scikit-bio Phylogenetic Pipeline (UPGMA / NJ / BME)")
-        self.root.geometry("1260x800")
-        self.root.minsize(1000, 660)
+        self.root.title("PhyloTree — scikit-bio Phylogenetic Pipeline (UPGMA / NJ / BME)")
+        self.root.geometry("1280x820")
+        self.root.minsize(1020, 680)
 
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.result_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self.image_refs: dict[str, ImageTk.PhotoImage] = {}
         self.raw_images: dict[str, Image.Image] = {}
         self.image_labels: dict[str, ttk.Label] = {}
-        self.current_out_dir = Path.home() / "Documents" / "skbio_phylo_results"
+        self.current_out_dir = Path.home() / "Documents" / "PhyloTree_results"
 
         self._build_ui()
         self._poll_queues()
@@ -50,34 +67,69 @@ class PhyloApp:
         main_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
         # --- Left Control Panel ---
-        left = ttk.Frame(main_pane, width=360)
+        left = ttk.Frame(main_pane, width=380)
         main_pane.add(left, weight=0)
 
-        ttk.Label(left, text="NCBI Accession Numbers", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        self.input_notebook = ttk.Notebook(left)
+        self.input_notebook.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        # Tab A: Accession Numbers
+        acc_tab = ttk.Frame(self.input_notebook, padding=6)
+        self.input_notebook.add(acc_tab, text="By Accession")
+
+        ttk.Label(acc_tab, text="NCBI Accession Numbers", font=("Segoe UI", 10, "bold")).pack(anchor="w")
         ttk.Label(
-            left,
+            acc_tab,
             text="One per line. Optional label: ACCESSION,Label",
             foreground="#555555",
         ).pack(anchor="w", pady=(0, 4))
 
-        acc_frame = ttk.Frame(left)
+        acc_frame = ttk.Frame(acc_tab)
         acc_frame.pack(fill=tk.BOTH, expand=True)
-        self.acc_text = tk.Text(acc_frame, height=14, width=40, font=("Consolas", 10), undo=True)
+        self.acc_text = tk.Text(acc_frame, height=12, width=40, font=("Consolas", 10), undo=True)
         acc_scroll = ttk.Scrollbar(acc_frame, orient=tk.VERTICAL, command=self.acc_text.yview)
         self.acc_text.configure(yscrollcommand=acc_scroll.set)
         self.acc_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         acc_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.acc_text.insert("1.0", SAMPLE_ACCESSIONS)
 
-        btn_row = ttk.Frame(left)
-        btn_row.pack(fill=tk.X, pady=(6, 10))
-        ttk.Button(btn_row, text="Load Sample", command=self._load_sample).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(btn_row, text="Load File...", command=self._load_file).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(btn_row, text="Clear", command=lambda: self.acc_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
+        acc_btns = ttk.Frame(acc_tab)
+        acc_btns.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(acc_btns, text="Load Sample", command=self._load_sample_acc).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(acc_btns, text="Load File...", command=lambda: self._load_file(self.acc_text)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(acc_btns, text="Clear", command=lambda: self.acc_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
+
+        # Tab B: Species + Gene Name
+        sp_tab = ttk.Frame(self.input_notebook, padding=6)
+        self.input_notebook.add(sp_tab, text="By Species + Gene")
+
+        gene_row = ttk.Frame(sp_tab)
+        gene_row.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(gene_row, text="Gene Name:", font=("Segoe UI", 10, "bold")).pack(side=tk.LEFT)
+        self.gene_var = tk.StringVar(value="NRIP1")
+        ttk.Entry(gene_row, textvariable=self.gene_var, font=("Consolas", 10)).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0)
+        )
+
+        ttk.Label(sp_tab, text="Species List (one per line):", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        sp_frame = ttk.Frame(sp_tab)
+        sp_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
+        self.sp_text = tk.Text(sp_frame, height=10, width=40, font=("Consolas", 10), undo=True)
+        sp_scroll = ttk.Scrollbar(sp_frame, orient=tk.VERTICAL, command=self.sp_text.yview)
+        self.sp_text.configure(yscrollcommand=sp_scroll.set)
+        self.sp_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sp_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.sp_text.insert("1.0", SAMPLE_SPECIES)
+
+        sp_btns = ttk.Frame(sp_tab)
+        sp_btns.pack(fill=tk.X, pady=(6, 0))
+        ttk.Button(sp_btns, text="Load Sample", command=self._load_sample_sp).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(sp_btns, text="Load File...", command=lambda: self._load_file(self.sp_text)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(sp_btns, text="Clear", command=lambda: self.sp_text.delete("1.0", tk.END)).pack(side=tk.LEFT)
 
         # Settings
         settings = ttk.LabelFrame(left, text="Pipeline Settings", padding=8)
-        settings.pack(fill=tk.X, pady=(0, 10))
+        settings.pack(fill=tk.X, pady=(0, 8))
 
         ttk.Label(settings, text="Sequence Type:").grid(row=0, column=0, sticky="w", pady=3)
         self.seq_type_var = tk.StringVar(value="auto")
@@ -109,7 +161,7 @@ class PhyloApp:
 
         # Output directory
         out_frame = ttk.LabelFrame(left, text="Output Folder", padding=8)
-        out_frame.pack(fill=tk.X, pady=(0, 10))
+        out_frame.pack(fill=tk.X, pady=(0, 8))
         self.out_var = tk.StringVar(value=str(self.current_out_dir))
         ttk.Entry(out_frame, textvariable=self.out_var).pack(fill=tk.X, pady=(0, 6))
         out_btns = ttk.Frame(out_frame)
@@ -127,7 +179,7 @@ class PhyloApp:
         ttk.Label(left, text="Run Log:", font=("Segoe UI", 9, "bold")).pack(anchor="w")
         log_frame = ttk.Frame(left)
         log_frame.pack(fill=tk.BOTH, expand=True)
-        self.log_text = tk.Text(log_frame, height=8, width=40, font=("Consolas", 9), state=tk.DISABLED)
+        self.log_text = tk.Text(log_frame, height=7, width=40, font=("Consolas", 9), state=tk.DISABLED)
         log_scroll = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -173,19 +225,24 @@ class PhyloApp:
         info_y.pack(side=tk.RIGHT, fill=tk.Y)
         self.info_text.pack(fill=tk.BOTH, expand=True)
 
-    def _load_sample(self) -> None:
+    def _load_sample_acc(self) -> None:
         self.acc_text.delete("1.0", tk.END)
         self.acc_text.insert("1.0", SAMPLE_ACCESSIONS)
 
-    def _load_file(self) -> None:
+    def _load_sample_sp(self) -> None:
+        self.gene_var.set("NRIP1")
+        self.sp_text.delete("1.0", tk.END)
+        self.sp_text.insert("1.0", SAMPLE_SPECIES)
+
+    def _load_file(self, target_widget: tk.Text) -> None:
         path = filedialog.askopenfilename(
-            title="Select Accession List",
+            title="Select Input List",
             filetypes=[("Text / CSV files", "*.txt *.csv *.tsv"), ("All files", "*.*")],
         )
         if path:
             content = Path(path).read_text(encoding="utf-8", errors="replace")
-            self.acc_text.delete("1.0", tk.END)
-            self.acc_text.insert("1.0", content)
+            target_widget.delete("1.0", tk.END)
+            target_widget.insert("1.0", content)
 
     def _browse_out(self) -> None:
         chosen = filedialog.askdirectory(title="Select Output Folder")
@@ -195,7 +252,7 @@ class PhyloApp:
     def _open_out(self) -> None:
         out_path = Path(self.out_var.get().strip())
         out_path.mkdir(parents=True, exist_ok=True)
-        os.startfile(str(out_path))  # Windows explorer
+        os.startfile(str(out_path))
 
     def _append_log(self, msg: str) -> None:
         self.log_text.configure(state=tk.NORMAL)
@@ -204,15 +261,29 @@ class PhyloApp:
         self.log_text.configure(state=tk.DISABLED)
 
     def _start_pipeline(self) -> None:
-        entries = parse_accession_lines(self.acc_text.get("1.0", tk.END))
-        if len(entries) < 3:
-            messagebox.showwarning("Need More Accessions", "Please enter at least 3 NCBI accession numbers.")
-            return
-
+        mode_idx = self.input_notebook.index(self.input_notebook.select())
         out_dir = Path(self.out_var.get().strip() or str(self.current_out_dir))
         seq_type = self.seq_type_var.get()
         metric = self.metric_var.get()
         auto_cds = self.auto_cds_var.get()
+
+        if mode_idx == 0:
+            entries = parse_accession_lines(self.acc_text.get("1.0", tk.END))
+            if len(entries) < 3:
+                messagebox.showwarning("Need More Accessions", "Please enter at least 3 NCBI accession numbers.")
+                return
+            gene_name = ""
+            species_list: list[str] = []
+        else:
+            gene_name = self.gene_var.get().strip()
+            species_list = parse_species_lines(self.sp_text.get("1.0", tk.END))
+            if not gene_name:
+                messagebox.showwarning("Missing Gene Name", "Please enter a gene name (e.g. NRIP1).")
+                return
+            if len(species_list) < 3:
+                messagebox.showwarning("Need More Species", "Please enter at least 3 species names.")
+                return
+            entries = []
 
         self.run_btn.configure(state=tk.DISABLED)
         self.progress.start(12)
@@ -222,13 +293,27 @@ class PhyloApp:
 
         def worker() -> None:
             try:
+                log_fn = lambda m: self.log_queue.put(m)
+                if mode_idx == 1:
+                    resolved_search_type = "protein" if seq_type == "auto" else seq_type
+                    resolved_entries = resolve_species_gene_to_accessions(
+                        gene_name=gene_name,
+                        species_list=species_list,
+                        seq_type=resolved_search_type,
+                        log=log_fn,
+                    )
+                    effective_seq_type = resolved_search_type
+                else:
+                    resolved_entries = entries
+                    effective_seq_type = seq_type
+
                 res = run_accession_pipeline(
-                    entries=entries,
+                    entries=resolved_entries,
                     out_dir=out_dir,
-                    seq_type=seq_type,
+                    seq_type=effective_seq_type,
                     metric=metric,
                     auto_cds=auto_cds,
-                    log=lambda m: self.log_queue.put(m),
+                    log=log_fn,
                 )
                 self.result_queue.put(("ok", res))
             except Exception as exc:
@@ -299,7 +384,22 @@ class PhyloApp:
         self.root.after(100, self._poll_queues)
 
 
+def _run_self_test() -> None:
+    """Headless verification for frozen PyInstaller executable."""
+    entries = parse_accession_lines(
+        "XP_054180843.1,Homo_sapiens\nXP_063659808.1,Pan_troglodytes\nNP_001345167.1,Mus_musculus"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        res = run_accession_pipeline(entries, Path(tmp), seq_type="protein", metric="pdist")
+        assert (Path(tmp) / "trees_combined.jpg").exists()
+        assert len(res["trees"]) == 3
+    print("SELF_TEST_OK")
+
+
 def main() -> None:
+    if "--self-test" in sys.argv:
+        _run_self_test()
+        return
     root = tk.Tk()
     PhyloApp(root)
     root.mainloop()
