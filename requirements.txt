@@ -1,0 +1,6 @@
+scikit-bio>=0.7.4
+matplotlib>=3.9.0
+pillow>=10.0.0
+requests>=2.20.0
+numpy>=2.0.0
+pyinstaller>=6.0.0

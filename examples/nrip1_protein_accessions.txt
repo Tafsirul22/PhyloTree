@@ -1,0 +1,12 @@
+# NRIP1 Protein RefSeq Accessions (with species labels)
+XP_054180843.1,Homo_sapiens
+XP_063659808.1,Pan_troglodytes
+XP_014987616.1,Macaca_mulatta
+NP_001345167.1,Mus_musculus
+NP_001094030.1,Rattus_norvegicus
+XP_038300255.1,Canis_lupus_familiaris
+NP_001179884.1,Bos_taurus
+XP_003132735.1,Sus_scrofa
+XP_046765224.1,Gallus_gallus
+XP_040397843.1,Cygnus_olor
+NP_001072687.1,Xenopus_tropicalis

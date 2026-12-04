@@ -1,0 +1,13 @@
+# NRIP1 mRNA RefSeq Accessions (with species labels)
+# Long transcripts (>5,000 nt) are automatically handled via NCBI annotated CDS / ORF extraction
+NM_003489.4,Homo_sapiens
+XM_063803976.1,Pan_troglodytes
+XM_015132130.2,Macaca_mulatta
+NM_173440.3,Mus_musculus
+NM_001107601.2,Rattus_norvegicus
+XM_038444327.1,Canis_lupus_familiaris
+NM_001192955.1,Bos_taurus
+XM_003132687.4,Sus_scrofa
+NM_001031521.2,Gallus_gallus
+XM_040541909.1,Cygnus_olor
+NM_001079219.1,Xenopus_tropicalis

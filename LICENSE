@@ -1,0 +1,8 @@
+SPDX-License-Identifier: BSD-3-Clause
+Copyright (c) 2026 Tafsirul22
+
+This project is open-source software licensed under the BSD 3-Clause License
+(https://opensource.org/licenses/BSD-3-Clause).
+
+Built on top of scikit-bio (https://github.com/scikit-bio/scikit-bio),
+which is also licensed under the BSD 3-Clause License.
