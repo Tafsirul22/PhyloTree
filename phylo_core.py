@@ -629,11 +629,18 @@ def run_accession_pipeline(
 
     log(f"Computing pairwise distance matrix (metric={resolved_metric}, pairwise deletion)...")
     dm = align_dists(msa, metric=resolved_metric, shared_by_all=False)
+    if not np.isfinite(dm.data).all() and resolved_metric != "pdist":
+        log(f"Warning: '{resolved_metric}' produced NaN/Inf (saturation or sparse overlap); falling back to 'pdist'...")
+        resolved_metric = "pdist"
+        dm = align_dists(msa, metric=resolved_metric, shared_by_all=False)
+
     if not np.isfinite(dm.data).all():
-        raise ValueError(
-            f"Distance matrix contains NaN/Inf values (metric={resolved_metric}). "
-            "This happens when sequences have no overlapping aligned positions or Jukes-Cantor saturates (>75% divergence). "
-            "Try using homologous sequences or switching the metric to 'pdist' or 'hamming'."
+        log("Warning: 'pdist' still has non-overlapping pairs; falling back to alignment-free k-mer distance (k=5)...")
+        resolved_metric = "kmer (k=5)"
+        dm = DistanceMatrix.from_iterable(
+            skbio_seqs,
+            metric=lambda a, b: kmer_distance(a, b, k=5),
+            keys=[s.metadata["id"] for s in skbio_seqs],
         )
 
     dm_csv = out_dir / "distance_matrix.csv"
