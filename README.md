@@ -1,4 +1,4 @@
-# ScikitBioPhyloApp
+# PhyloTree
 
 A Windows desktop application and CLI pipeline built on [**scikit-bio**](https://github.com/scikit-bio/scikit-bio) for fetching sequences by NCBI accession number, running multiple sequence alignment, computing pairwise evolutionary distances, and reconstructing **UPGMA**, **Neighbor Joining (NJ)**, and **Balanced Minimum Evolution (BME)** phylogenetic trees with 300 DPI `.jpg` exports.
 
