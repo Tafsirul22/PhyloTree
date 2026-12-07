@@ -164,11 +164,11 @@ def fetch_gene_dna_from_ncbi(
     gene_name: str,
     species_list: list[str],
     log: Callable[[str], None] = print,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str]]:
     """Fetch genomic DNA locus for a gene across species via NCBI Gene -> Nuccore."""
     gene = gene_name.strip()
     log(f"Searching NCBI Gene for genomic DNA of '{gene}' across {len(species_list)} species...")
-    results: list[tuple[str, str]] = []
+    results: list[tuple[str, str, str]] = []
 
     for sp in species_list:
         term = f'{gene}[Gene Name] AND "{sp}"[Organism]'
@@ -231,8 +231,9 @@ def fetch_gene_dna_from_ncbi(
         _, seq = blocks[0]
         seq = seq.upper().replace("U", "T")
         sp_label = re.sub(r"\s+", "_", sp)
-        log(f"  {sp} -> {chracc}:{seq_start}-{seq_stop} ({len(seq)} bp)")
-        results.append((sp_label, seq))
+        acc_loc = f"{chracc}:{seq_start}-{seq_stop}"
+        log(f"  {sp} -> {acc_loc} ({len(seq)} bp)")
+        results.append((sp_label, acc_loc, seq))
 
     if len(results) < 3:
         raise ValueError(f"Only {len(results)} species returned genomic DNA; at least 3 are required.")
@@ -302,9 +303,12 @@ def run_genomic_dna_pipeline(
     fetched = fetch_gene_dna_from_ncbi(gene_name, species_list, log=log)
     out_dir.mkdir(parents=True, exist_ok=True)
     fetched_fasta = out_dir / "fetched_sequences.fasta"
-    fetched_fasta.write_text("".join(f">{lbl}\n{seq}\n" for lbl, seq in fetched), encoding="utf-8")
+    fetched_fasta.write_text(
+        "".join(f">{lbl} {acc}\n{seq}\n" for lbl, acc, seq in fetched),
+        encoding="utf-8",
+    )
 
-    skbio_seqs = [DNA(seq, metadata={"id": lbl}) for lbl, seq in fetched]
+    skbio_seqs = [DNA(seq, metadata={"id": lbl, "accession": acc}) for lbl, acc, seq in fetched]
     max_len = max(len(s) for s in skbio_seqs)
 
     if max_len <= 6000:
@@ -460,7 +464,7 @@ def fetch_sequences_from_ncbi(
     seq_type: str,
     auto_cds: bool = True,
     log: Callable[[str], None] = print,
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, str, str]]:
     """Fetch sequences from NCBI E-utilities efetch in batch."""
     db = "protein" if seq_type == "protein" else "nuccore"
     accs = [e.accession for e in entries]
@@ -496,7 +500,7 @@ def fetch_sequences_from_ncbi(
                     if parent not in cds_by_parent or len(seq) > len(cds_by_parent[parent]):
                         cds_by_parent[parent] = seq
 
-    results: list[tuple[str, str]] = []
+    results: list[tuple[str, str, str]] = []
     used_labels: dict[str, int] = {}
 
     for header, seq in raw_records:
@@ -531,7 +535,7 @@ def fetch_sequences_from_ncbi(
         else:
             log(f"  {final_label}: {len(final_seq)} aa")
 
-        results.append((final_label, final_seq))
+        results.append((final_label, acc_token, final_seq))
 
     return results
 
@@ -611,12 +615,15 @@ def run_accession_pipeline(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     fetched_fasta = out_dir / "fetched_sequences.fasta"
-    fetched_fasta.write_text("".join(f">{lbl}\n{seq}\n" for lbl, seq in fetched), encoding="utf-8")
+    fetched_fasta.write_text(
+        "".join(f">{lbl if acc in lbl else f'{lbl} {acc}'}\n{seq}\n" for lbl, acc, seq in fetched),
+        encoding="utf-8",
+    )
 
     # Convert to skbio sequence objects
     cls = Protein if resolved_type == "protein" else DNA
     # Replace ambiguous chars outside standard alphabet if needed? skbio DNA/Protein supports IUPAC
-    skbio_seqs = [cls(seq, metadata={"id": lbl}) for lbl, seq in fetched]
+    skbio_seqs = [cls(seq, metadata={"id": lbl, "accession": acc}) for lbl, acc, seq in fetched]
 
     log(f"Running multiple sequence alignment ({resolved_type}, {len(skbio_seqs)} sequences)...")
     align_res = multi_align_prot(skbio_seqs) if resolved_type == "protein" else multi_align_nucl(skbio_seqs)
